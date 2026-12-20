@@ -32,7 +32,7 @@ from typing import Any, Iterable
 
 from playwright.async_api import async_playwright, Browser, BrowserContext, Page, Playwright
 
-from .config import load_config
+from .config import load_config, web_base_url
 
 
 _log = logging.getLogger(__name__)
@@ -112,7 +112,7 @@ class PlaywrightBackend:
 
     def __init__(self) -> None:
         self._cfg = load_config()
-        self._base = f"http://{self._cfg.host}"
+        self._base = web_base_url(self._cfg)
         self._pw: Playwright | None = None
         self._browser: Browser | None = None
         self._ctx: BrowserContext | None = None

@@ -212,6 +212,47 @@ async def js_del_dhcp_reservation(mac: str) -> Any:
 
 
 # ──────────────────────────────────────────────────────────────────
+#  CLIENTS — known devices and their display names
+#  (tested on Archer BE550; endpoints taken from its web UI)
+# ──────────────────────────────────────────────────────────────────
+
+async def js_get_known_devices() -> list:
+    """Every client the router knows, online and offline: mac, name, ip, type,
+    brand, OS and connection type.
+
+    Note: the UI loads this from the access-control `black_devices` form, but
+    it is the full known-client list (what the "add to block list" picker
+    shows), not the list of blocked devices (`form=black_list`).
+    """
+    r = await (await get_js_backend()).load("/admin/access_control?form=black_devices")
+    rows = r.get("data", []) if isinstance(r, dict) else r
+    return [
+        {
+            "mac": d.get("mac"), "name": d.get("name"), "ip": d.get("ipaddr"),
+            "type": d.get("type"), "brand": d.get("device_brand"),
+            "os": d.get("system_version"), "conn": d.get("raw_conn_type"),
+        }
+        for d in (rows or [])
+    ]
+
+
+async def js_set_device_name(mac: str, name: str) -> Any:
+    """Set the router's display name for a client (the Clients page "Device
+    Name" edit). mac format: XX-XX-XX-XX-XX-XX. name: 1-32 printable chars.
+
+    This is how to label devices: the hostname sent with a DHCP reservation is
+    replaced by the router's own client name.
+    """
+    name = name.strip()
+    if not (1 <= len(name) <= 32) or not name.isprintable():
+        raise ValueError("name must be 1-32 printable characters")
+    await (await get_js_backend()).call(
+        "write", "/admin/traffic?form=dev_name", {"mac": mac.upper(), "alias": name}, {"preventSuccess": True}
+    )
+    return {"mac": mac.upper(), "name": name}
+
+
+# ──────────────────────────────────────────────────────────────────
 #  NAT — port forwarding, port triggering, DMZ, ALG, UPnP
 # ──────────────────────────────────────────────────────────────────
 

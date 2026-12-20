@@ -178,6 +178,7 @@ Restart Claude Code. The 117 tools appear under the `tplink-archer` namespace.
 | DHCP server | `js_get_dhcp_server` | Range, lease time, gateway, DNS |
 | DHCP leases | `js_get_dhcp_clients` | Currently leased IPs (active devices) |
 | DHCP reservations | `js_get_dhcp_reservations` | Static IP pinnings |
+| Known devices | `js_get_known_devices` | Every client the router knows (online/offline): name, IP, type, brand, OS, connection |
 | Port forwards | `js_get_port_forwards` | All virtual server rules |
 | Port triggers | `js_get_port_triggers` | Port triggering rules |
 | DMZ | `js_get_dmz` | DMZ enable + host |
@@ -207,6 +208,7 @@ Restart Claude Code. The 117 tools appear under the `tplink-archer` namespace.
 | DNS (LAN) | `js_set_lan_dns(pri_dns, snd_dns)` | Override DHCP-announced DNS |
 | DHCP server | `js_set_dhcp_server(enable, leasetime_min, pri_dns, snd_dns)` | Server config |
 | DHCP reservation | `js_add_dhcp_reservation(mac, ip, name)` | Pin device IP |
+| Device name | `js_set_device_name(mac, name)` | Label a client in the router's client list (reservation hostnames get replaced by this name) |
 | Port forward | `js_add_port_forward(name, ext_port, int_port, ip, protocol)` | Open port |
 | DMZ | `js_set_dmz(enable, ipaddr)` | DMZ host |
 | UPnP | `js_set_upnp(enable)` | UPnP toggle |

@@ -32,7 +32,7 @@ from typing import Any
 
 from playwright.async_api import async_playwright, Browser, BrowserContext, Page, Playwright
 
-from .config import load_config
+from .config import load_config, web_base_url
 
 
 _log = logging.getLogger(__name__)
@@ -68,7 +68,7 @@ class JsBackend:
 
     def __init__(self) -> None:
         self._cfg = load_config()
-        self._base = f"http://{self._cfg.host}"
+        self._base = web_base_url(self._cfg)
         self._pw: Playwright | None = None
         self._browser: Browser | None = None
         self._ctx: BrowserContext | None = None
@@ -151,6 +151,21 @@ class JsBackend:
         except Exception:
             pass
 
+        # Next: the chunk the logged-in UI actually loaded (works when the
+        # landing HTML does not reference it directly, e.g. Archer BE550).
+        try:
+            found = await self._page.evaluate("""() => {
+                const n = performance.getEntriesByType('resource').map(e => e.name)
+                    .find(u => /\\/update-store-[A-Za-z0-9_-]+\\.js$/.test(u));
+                return n ? new URL(n).pathname : null;
+            }""")
+            if found:
+                self._update_store_url = found
+                _log.info(f"update-store at {self._update_store_url}")
+                return
+        except Exception:
+            pass
+
         # Otherwise query already-loaded module map via dynamic import attempts
         result = await self._page.evaluate("""async () => {
             // Walk through script tags + module imports already loaded
@@ -189,36 +204,59 @@ class JsBackend:
 
     # ──────────────────────────────  the store methods
 
-    async def _store_call(self, method: str, path: str, body: Any = None) -> Any:
-        """Call store.<method>(path, body) via dynamic import in the page context."""
+    # JS run in the page: import the update-store chunk, pick the store object
+    # and call one of its methods. The store is export `s` on the AX53 but a
+    # different minified export on other models (export `f` on the BE550, where
+    # `s` is the crypto helper), so find it by its methods. Some store methods
+    # (load/insert/remove on BE550) resolve to the raw axios response: unwrap.
+    _STORE_JS = """async (args) => {
+        const m = await import(args.url);
+        const isStore = v => v && typeof v === 'object'
+            && ['read', 'write', 'load', 'insert', 'remove'].every(k => typeof v[k] === 'function');
+        const store = isStore(m.s) ? m.s : Object.values(m).find(isStore);
+        if (!store || typeof store[args.method] !== 'function') {
+            return {ok: false, error: 'store.' + args.method + ' not available'};
+        }
+        try {
+            let data = await store[args.method](...args.args);
+            if (data && typeof data === 'object' && 'data' in data && 'status' in data && 'headers' in data) {
+                data = data.data;
+            }
+            return {ok: true, data};
+        } catch (e) {
+            // store rejects with the error response object; surface it
+            if (e && typeof e === 'object') {
+                try { return {ok: false, error: JSON.parse(JSON.stringify(e.data ?? e.response?.data ?? e))}; } catch (_) {}
+            }
+            return {ok: false, error: String(e)};
+        }
+    }"""
+
+    async def call(self, method: str, path: str, *args: Any) -> Any:
+        """Call store.<method>(path, *args) with any number of extra arguments.
+
+        Needed for store methods that take more than (path, body), e.g. the
+        BE550's insert(path, rows, {index}, options).
+        """
         async with self._lock:
             await self._ensure_session()
             page = self._page
             assert page is not None
             store_url = self._update_store_url
             assert store_url is not None
-            # JS-side execution
-            js_args = json.dumps({"path": path, "body": body, "method": method, "url": store_url})
-            result = await page.evaluate(f"""async (args) => {{
-                const m = await import(args.url);
-                if (!m.s || typeof m.s[args.method] !== 'function') {{
-                    return {{ok: false, error: 'store.' + args.method + ' not available'}};
-                }}
-                try {{
-                    const data = (args.body !== null && args.body !== undefined)
-                        ? await m.s[args.method](args.path, args.body)
-                        : await m.s[args.method](args.path);
-                    return {{ok: true, data}};
-                }} catch(e) {{
-                    // store rejects with the error response object; surface it
-                    if (e && typeof e === 'object') return {{ok: false, error: e}};
-                    return {{ok: false, error: String(e)}};
-                }}
-            }}""", json.loads(js_args))
+            result = await page.evaluate(
+                self._STORE_JS,
+                {"url": store_url, "method": method, "args": [path, *args]},
+            )
             if result.get("ok"):
                 return result["data"]
-            err = result.get("error")
-            raise StoreError(method, path, err)
+            raise StoreError(method, path, result.get("error"))
+
+    async def _store_call(self, method: str, path: str, body: Any = None) -> Any:
+        """Call store.<method>(path, body) via dynamic import in the page context."""
+        if body is None:
+            return await self.call(method, path)
+        return await self.call(method, path, body)
 
     async def read(self, path: str) -> Any:
         """store.read(path) — fetch current state of a setting."""

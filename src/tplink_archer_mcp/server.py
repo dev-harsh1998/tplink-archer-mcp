@@ -363,6 +363,9 @@ mcp.tool(js.js_set_dhcp_server)
 mcp.tool(js.js_get_dhcp_reservations)
 mcp.tool(js.js_add_dhcp_reservation)
 mcp.tool(js.js_del_dhcp_reservation)
+# Clients
+mcp.tool(js.js_get_known_devices)
+mcp.tool(js.js_set_device_name)
 # NAT
 mcp.tool(js.js_get_port_forwards)
 mcp.tool(js.js_add_port_forward)

@@ -49,6 +49,7 @@ This MCP wraps all of that into 117 typed tools any Claude/Cursor/MCP client can
 | Model | Firmware tested | Notes |
 |---|---|---|
 | **TP-Link Archer AX53** (AX3000) | `1.11.0_2026-01-05` | Primary development target |
+| **TP-Link Archer BE550** v2.0 (BE9300), EasyMesh controller | `1.4.1 Build 20260916` | JS-direct reads, DHCP reservation add/delete. HTTPS-only UI (auto-detected) |
 
 ### 🟡 Should work (same firmware family)
 
@@ -110,6 +111,7 @@ security add-generic-password -s "tplink-archer-mcp" -a "192.168.0.1" -w "<YOUR_
 export TPLINK_ARCHER_PASSWORD="..."
 export TPLINK_ARCHER_HOST="192.168.0.1"   # default
 export TPLINK_ARCHER_USERNAME="admin"      # default
+export TPLINK_ARCHER_SCHEME="auto"         # default; or "http" / "https"
 ```
 
 ### 3. Test it works
@@ -176,6 +178,7 @@ Restart Claude Code. The 117 tools appear under the `tplink-archer` namespace.
 | DHCP server | `js_get_dhcp_server` | Range, lease time, gateway, DNS |
 | DHCP leases | `js_get_dhcp_clients` | Currently leased IPs (active devices) |
 | DHCP reservations | `js_get_dhcp_reservations` | Static IP pinnings |
+| Known devices | `js_get_known_devices` | Every client the router knows (online/offline): name, IP, type, brand, OS, connection |
 | Port forwards | `js_get_port_forwards` | All virtual server rules |
 | Port triggers | `js_get_port_triggers` | Port triggering rules |
 | DMZ | `js_get_dmz` | DMZ enable + host |
@@ -205,6 +208,7 @@ Restart Claude Code. The 117 tools appear under the `tplink-archer` namespace.
 | DNS (LAN) | `js_set_lan_dns(pri_dns, snd_dns)` | Override DHCP-announced DNS |
 | DHCP server | `js_set_dhcp_server(enable, leasetime_min, pri_dns, snd_dns)` | Server config |
 | DHCP reservation | `js_add_dhcp_reservation(mac, ip, name)` | Pin device IP |
+| Device name | `js_set_device_name(mac, name)` | Label a client in the router's client list (reservation hostnames get replaced by this name) |
 | Port forward | `js_add_port_forward(name, ext_port, int_port, ip, protocol)` | Open port |
 | DMZ | `js_set_dmz(enable, ipaddr)` | DMZ host |
 | UPnP | `js_set_upnp(enable)` | UPnP toggle |
@@ -281,7 +285,13 @@ The hybrid lets you pick speed-vs-coverage per call. New tools default to JS-dir
 
 4. **Some endpoints use `load`, not `read`** — e.g. DHCP reservations: `store.load("/admin/dhcps?form=reservation")`.
 
-5. **The chunk hash changes per firmware update.** `JsBackend._discover_update_store_url()` re-discovers it on startup by parsing the index.html.
+5. **The chunk hash changes per firmware update.** `JsBackend._discover_update_store_url()` re-discovers it on startup by parsing the index.html, then from the resources the logged-in page actually loaded (the BE550 landing page doesn't reference it directly).
+
+6. **Some firmware is HTTPS-only.** The Archer BE550 (1.4.x) answers plain HTTP with an "upgraded to HTTPS" onboarding page and never shows the login form. `TPLINK_ARCHER_SCHEME=auto` (default) detects this; the router's self-signed certificate is accepted.
+
+7. **The store isn't always export `s`.** On the BE550 the update-store chunk exports the store as `f` (`s` is the crypto helper). The backend now picks the export that has `read/write/load/insert/remove`, and unwraps raw axios responses that some methods return.
+
+8. **DHCP reservations on v2 firmware (BE550)** are added via `/v2/admin/dhcps?form=reservation` with `insert(path, [row], {index: 0})` and deleted via `remove("/admin/dhcps?form=reservation", {key, index})`, where the router goes by the row **index** (the key must be non-empty but is not matched). `js_add_dhcp_reservation` / `js_del_dhcp_reservation` detect the v2 endpoint and use this flow automatically.
 
 ---
 

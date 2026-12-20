@@ -144,20 +144,112 @@ async def js_get_dhcp_clients() -> list:
     return await (await get_js_backend()).load("/admin/dhcps?form=client")
 
 
+# Newer firmware (e.g. Archer BE550 1.4.x) adds reservations through a v2
+# endpoint and deletes them by row index; copied from the BE550 web UI:
+#   list:   load("/v2/admin/dhcps?form=reservation")
+#   add:    insert("/v2/admin/dhcps?form=reservation", [row], {index: 0}, opts)
+#   remove: remove("/admin/dhcps?form=reservation", {key, index}, opts)
+# The v1 insert on BE550 fails with "bad argument #1 to 'pairs'", and its
+# remove needs a non-empty key plus the row index ("remove static lease failed"
+# otherwise). The UI sends a fresh random key, so the router goes by index.
+_RES_V1 = "/admin/dhcps?form=reservation"
+_RES_V2 = "/v2/admin/dhcps?form=reservation"
+_UI_OPTS = {"preventSuccess": True, "preventError": True}
+
+
+def _row_key() -> str:
+    """21-char random row key, like the web UI's nanoid keys."""
+    import secrets
+    return secrets.token_urlsafe(16)[:21]
+
+
+def _rows(resp: Any) -> list:
+    """Normalise a reservation list response to a list of rows."""
+    data = resp.get("data", resp) if isinstance(resp, dict) else resp
+    if isinstance(data, dict):
+        data = data.get("list", [])
+    return data if isinstance(data, list) else []
+
+
+async def _v2_reservations() -> list | None:
+    """Reservation rows from the v2 endpoint, or None if the router lacks it."""
+    try:
+        return _rows(await (await get_js_backend()).load(_RES_V2))
+    except StoreError:
+        return None
+
+
 async def js_add_dhcp_reservation(mac: str, ip: str, name: str = "") -> Any:
     """Reserve `ip` for the device with `mac`. mac format: XX-XX-XX-XX-XX-XX (uppercase, dashes).
-    AX53 fields: mac, ip, comment, hostname, enable.
+    AX53 fields: mac, ip, comment, hostname, enable. On firmware with the v2
+    reservation API (e.g. BE550) the row is added the way the web UI does it.
     """
+    if await _v2_reservations() is not None:
+        row = {"key": _row_key(), "mac": mac, "ip": ip, "hostname": name or mac, "enable": "on"}
+        return await (await get_js_backend()).call("insert", _RES_V2, [row], {"index": 0}, _UI_OPTS)
     body = {"mac": mac, "ip": ip, "enable": "on"}
     if name:
         body["comment"] = name
         body["hostname"] = name
-    return await (await get_js_backend()).insert("/admin/dhcps?form=reservation", body)
+    return await (await get_js_backend()).insert(_RES_V1, body)
 
 
 async def js_del_dhcp_reservation(mac: str) -> Any:
-    """Remove a DHCP reservation by MAC."""
-    return await (await get_js_backend()).remove("/admin/dhcps?form=reservation", {"key": mac, "mac": mac})
+    """Remove a DHCP reservation by MAC.
+
+    On v2 firmware (e.g. BE550) the router deletes by row index, so this looks
+    up the row for `mac` and refuses unless exactly one row matches.
+    """
+    rows = await _v2_reservations()
+    if rows is not None:
+        idx = [i for i, r in enumerate(rows) if str(r.get("mac", "")).upper() == mac.upper()]
+        if len(idx) != 1:
+            raise ValueError(f"{mac}: expected exactly one reservation, found {len(idx)}")
+        return await (await get_js_backend()).call(
+            "remove", _RES_V1, {"key": _row_key(), "index": idx[0]}, {"preventSuccess": True}
+        )
+    return await (await get_js_backend()).remove(_RES_V1, {"key": mac, "mac": mac})
+
+
+# ──────────────────────────────────────────────────────────────────
+#  CLIENTS — known devices and their display names
+#  (tested on Archer BE550; endpoints taken from its web UI)
+# ──────────────────────────────────────────────────────────────────
+
+async def js_get_known_devices() -> list:
+    """Every client the router knows, online and offline: mac, name, ip, type,
+    brand, OS and connection type.
+
+    Note: the UI loads this from the access-control `black_devices` form, but
+    it is the full known-client list (what the "add to block list" picker
+    shows), not the list of blocked devices (`form=black_list`).
+    """
+    r = await (await get_js_backend()).load("/admin/access_control?form=black_devices")
+    rows = r.get("data", []) if isinstance(r, dict) else r
+    return [
+        {
+            "mac": d.get("mac"), "name": d.get("name"), "ip": d.get("ipaddr"),
+            "type": d.get("type"), "brand": d.get("device_brand"),
+            "os": d.get("system_version"), "conn": d.get("raw_conn_type"),
+        }
+        for d in (rows or [])
+    ]
+
+
+async def js_set_device_name(mac: str, name: str) -> Any:
+    """Set the router's display name for a client (the Clients page "Device
+    Name" edit). mac format: XX-XX-XX-XX-XX-XX. name: 1-32 printable chars.
+
+    This is how to label devices: the hostname sent with a DHCP reservation is
+    replaced by the router's own client name.
+    """
+    name = name.strip()
+    if not (1 <= len(name) <= 32) or not name.isprintable():
+        raise ValueError("name must be 1-32 printable characters")
+    await (await get_js_backend()).call(
+        "write", "/admin/traffic?form=dev_name", {"mac": mac.upper(), "alias": name}, {"preventSuccess": True}
+    )
+    return {"mac": mac.upper(), "name": name}
 
 
 # ──────────────────────────────────────────────────────────────────
